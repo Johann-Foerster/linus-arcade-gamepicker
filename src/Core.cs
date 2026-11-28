@@ -68,6 +68,7 @@ namespace Arcade {
     static class Native {
         [DllImport("user32.dll")] internal static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")] internal static extern IntPtr GetShellWindow();
+        [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr handle);
         [DllImport("kernel32.dll")] internal static extern uint SetThreadExecutionState(uint flags);
         [StructLayout(LayoutKind.Sequential)]

@@ -60,6 +60,8 @@ namespace Arcade {
     }
 
     class Picker : Form {
+        const double GameFocusTimeout = 30;
+        const double GameFocusPollInterval = .1;
         readonly Maze maze=new Maze();
         readonly MazeSounds sounds=new MazeSounds();
         Library library=new Library();
@@ -72,6 +74,7 @@ namespace Arcade {
         int keyDirection;
         Process game;
         GameExit gameExit;
+        double gameFocusUntil, nextGameFocusCheck;
         bool exiting;
         static readonly Color Ink=Color.FromArgb(10,23,27), Paper=Color.FromArgb(245,241,219),
             Muted=Color.FromArgb(159,188,180);
@@ -139,6 +142,21 @@ namespace Arcade {
             catch (InvalidOperationException ex) { LogError(ex); }
         }
 
+        void FocusGame(double now) {
+            if (now >= gameFocusUntil || now < nextGameFocusCheck) return;
+            nextGameFocusCheck = now + GameFocusPollInterval;
+
+            game.Refresh();
+            IntPtr window = game.MainWindowHandle;
+            IntPtr foreground = Native.GetForegroundWindow();
+            if ((window != IntPtr.Zero && foreground == window) ||
+                (foreground != Handle && foreground != IntPtr.Zero)) {
+                gameFocusUntil = 0;
+            } else if (window != IntPtr.Zero) {
+                Native.SetForegroundWindow(window);
+            }
+        }
+
         void Frame() {
             double now=Now, dt=Math.Min(.05,now-last); last=now;
             bool buttonsHeld = Native.ExitButtonsHeld(library.GameExitButtons);
@@ -148,7 +166,10 @@ namespace Arcade {
             }
             if(game!=null) {
                 if(!game.HasExited) {
-                    try { gameExit.Update(game, buttonsHeld, now); }
+                    try {
+                        FocusGame(now);
+                        gameExit.Update(game, buttonsHeld, now);
+                    }
                     catch(Win32Exception ex) { if(!game.HasExited) LogError(ex); }
                     catch(InvalidOperationException ex) { if(!game.HasExited) LogError(ex); }
                     return;
@@ -165,6 +186,8 @@ namespace Arcade {
                         TopMost=false;
                         game=Library.Start(library.Exits[gate]);
                         gameExit=new GameExit();
+                        nextGameFocusCheck=Now;
+                        gameFocusUntil=nextGameFocusCheck+GameFocusTimeout;
                     } catch(Exception ex) { TopMost=true; failedGate=gate; flashUntil=Now+1.5; LogError(ex); }
                     sounds.Play(game!=null?MazeCue.Launch:MazeCue.LaunchFailed,Now);
                 } else sounds.Play(maze.LastCue,now);
