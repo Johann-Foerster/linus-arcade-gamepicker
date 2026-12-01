@@ -86,19 +86,20 @@ namespace Arcade {
             tabs.ShowToolTips=true; page.ToolTipText=exit.Title;
             Field(grid,1,"Application",exit.Target,v=>exit.Target=v,"Games (*.exe;*.lnk)|*.exe;*.lnk");
             Field(grid,2,"Arguments",exit.Arguments,v=>exit.Arguments=v,null);
-            Field(grid,3,"Start in folder",exit.Folder,v=>exit.Folder=v,"folder");
-            Field(grid,4,"Thumbnail",exit.Image,v=>{ exit.Image=v; Preview(i); },"Images|*.png;*.jpg;*.jpeg;*.bmp;*.gif");
+            Field(grid,3,"Window process",exit.WindowProcess,v=>exit.WindowProcess=v,"Executables (*.exe)|*.exe",true);
+            Field(grid,4,"Start in folder",exit.Folder,v=>exit.Folder=v,"folder");
+            Field(grid,5,"Thumbnail",exit.Image,v=>{ exit.Image=v; Preview(i); },"Images|*.png;*.jpg;*.jpeg;*.bmp;*.gif");
             previews[i]=new PictureBox { SizeMode=PictureBoxSizeMode.Zoom,Width=304,Height=126,BackColor=Color.FromArgb(24,43,48),Margin=new Padding(4,14,0,4) };
-            grid.Controls.Add(previews[i],1,5); Preview(i);
-            var hint=new Label { Text="Select the game executable or a Windows shortcut to it. Shortcut arguments are kept. Extra arguments are appended.", AutoSize=true,Dock=DockStyle.Top,Margin=new Padding(4,12,4,4) };
-            grid.Controls.Add(hint,0,6); grid.SetColumnSpan(hint,3);
+            grid.Controls.Add(previews[i],1,6); Preview(i);
+            var hint=new Label { Text="For launchers, enter the game window’s executable name. Leave blank for automatic detection.", AutoSize=true,Dock=DockStyle.Top,Margin=new Padding(4,12,4,4) };
+            grid.Controls.Add(hint,0,7); grid.SetColumnSpan(hint,3);
         }
         void Preview(int i) {
             var box=previews[i]; if(box==null) return;
             var old=box.Image; box.Image=null; if(old!=null) old.Dispose();
             try { using(var im=Image.FromFile(library.Exits[i].Image)) box.Image=new Bitmap(im); } catch(Exception) { }
         }
-        void Field(TableLayoutPanel grid,int row,string label,string value,Action<string> change,string browse) {
+        void Field(TableLayoutPanel grid,int row,string label,string value,Action<string> change,string browse,bool fileNameOnly=false) {
             grid.Controls.Add(new Label { Text=label,AutoSize=true,Anchor=AnchorStyles.Left },0,row);
             var edit=new TextBox { Text=value,Dock=DockStyle.Fill,Margin=new Padding(4,6,4,6) };
             edit.TextChanged+=(s,e)=>{ change(edit.Text); status.Text="Unsaved changes"; };
@@ -109,7 +110,7 @@ namespace Arcade {
                 if(browse=="folder") {
                     using(var dlg=new FolderBrowserDialog()) if(dlg.ShowDialog(this)==DialogResult.OK) edit.Text=dlg.SelectedPath;
                 } else using(var dlg=new OpenFileDialog { Filter=browse,DereferenceLinks=false })
-                    if(dlg.ShowDialog(this)==DialogResult.OK) edit.Text=dlg.FileName;
+                    if(dlg.ShowDialog(this)==DialogResult.OK) edit.Text=fileNameOnly ? Path.GetFileName(dlg.FileName) : dlg.FileName;
             };
             grid.Controls.Add(button,2,row);
         }

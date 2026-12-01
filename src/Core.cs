@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 
 namespace Arcade {
     public class Exit {
+        public string WindowProcess = "";
         public string Title = "", Image = "", Target = "", Arguments = "", Folder = "";
     }
     public class ControllerExitButtons {
@@ -42,7 +43,29 @@ namespace Arcade {
                 else File.Move(temp, FileName);
             } finally { if (File.Exists(temp)) File.Delete(temp); }
         }
+        internal static string ResolveWindowProcess(string configured, string target) {
+            if (!String.IsNullOrWhiteSpace(configured)) {
+                string name = Path.GetFileName(configured.Trim());
+                return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                    ? Path.GetFileNameWithoutExtension(name) : name;
+            }
+            string manifest = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(target)), "MicrosoftGame.config");
+            if (!File.Exists(manifest)) return null;
+            try {
+                var document = new System.Xml.XmlDocument { XmlResolver = null };
+                document.Load(manifest);
+                var entries = document.SelectNodes("/*[local-name()='Game']/*[local-name()='ExecutableList']/*[local-name()='Executable']/@Name");
+                if (entries.Count == 1) return Path.GetFileNameWithoutExtension(entries[0].Value);
+            } catch (System.Xml.XmlException) { }
+              catch (IOException) { }
+              catch (UnauthorizedAccessException) { }
+            return null;
+        }
         public static Process Start(Exit game) {
+            string windowProcess;
+            return Start(game, out windowProcess);
+        }
+        internal static Process Start(Exit game, out string windowProcess) {
             string target = game.Target, args = game.Arguments, folder = game.Folder;
             if (String.IsNullOrWhiteSpace(target)) throw new InvalidOperationException("Assign a game in Arcade Setup.");
             if (!File.Exists(target)) throw new FileNotFoundException("Game file is missing.");
@@ -59,6 +82,7 @@ namespace Arcade {
             }
             if (!File.Exists(target) || !Path.GetExtension(target).Equals(".exe", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Select an executable or a shortcut to one.");
+            windowProcess = ResolveWindowProcess(game.WindowProcess, target);
             return Process.Start(new ProcessStartInfo(target, args) {
                 WorkingDirectory = String.IsNullOrWhiteSpace(folder) ? Path.GetDirectoryName(target) : folder,
                 UseShellExecute = false
@@ -70,6 +94,8 @@ namespace Arcade {
         [DllImport("user32.dll")] internal static extern IntPtr GetShellWindow();
         [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr handle);
+        [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr handle);
+        [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(IntPtr handle, int command);
         [DllImport("kernel32.dll")] internal static extern uint SetThreadExecutionState(uint flags);
         [StructLayout(LayoutKind.Sequential)]
         struct Joystick {

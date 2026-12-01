@@ -32,6 +32,7 @@ namespace Arcade {
             if (now - heldSince.Value < HoldSeconds) return;
 
             closeRequested = true;
+            game.Refresh();
             if (game.CloseMainWindow())
                 forceCloseAt = now + CloseGraceSeconds;
             else
@@ -60,8 +61,16 @@ namespace Arcade {
     }
 
     class Picker : Form {
+        const double WindowLaunchTimeout = 60;
         const double GameFocusTimeout = 30;
         const double GameFocusPollInterval = .1;
+        const int RestoreWindow = 9;
+        static readonly int sessionId;
+
+        static Picker() {
+            using (var current = Process.GetCurrentProcess()) sessionId = current.SessionId;
+        }
+
         readonly Maze maze=new Maze();
         readonly MazeSounds sounds=new MazeSounds();
         Library library=new Library();
@@ -72,9 +81,13 @@ namespace Arcade {
         double last, flashUntil;
         int failedGate=-1;
         int keyDirection;
+        bool startingGame, waitForNeutralStick, showLoadingBanner;
         Process game;
         GameExit gameExit;
         double gameFocusUntil, nextGameFocusCheck;
+        double windowLaunchUntil, nextWindowCheck;
+        int launchingGate;
+        string windowProcess;
         bool exiting;
         static readonly Color Ink=Color.FromArgb(10,23,27), Paper=Color.FromArgb(245,241,219),
             Muted=Color.FromArgb(159,188,180);
@@ -124,8 +137,11 @@ namespace Arcade {
             switch(k) { case Keys.Up:return 1; case Keys.Right:return 2; case Keys.Down:return 3; case Keys.Left:return 4; default:return 0; }
         }
         protected override bool ProcessCmdKey(ref Message msg,Keys key) {
-            if(key==(Keys.Alt|Keys.F4) && game==null) { if ((msg.LParam.ToInt64() & (1L<<30))==0) { exiting=true; Close(); } return true; }
-            int d=Direction(key); if(d!=0) { keyDirection=d; return true; }
+            if(key==(Keys.Alt|Keys.F4) && !startingGame && game==null) { if ((msg.LParam.ToInt64() & (1L<<30))==0) { exiting=true; Close(); } return true; }
+            int d=Direction(key); if(d!=0) {
+                if (!startingGame && game==null && (keyDirection!=0 || (msg.LParam.ToInt64() & (1L<<30))==0)) keyDirection=d;
+                return true;
+            }
             return base.ProcessCmdKey(ref msg,key);
         }
         protected override void OnFormClosing(FormClosingEventArgs e) {
@@ -150,45 +166,108 @@ namespace Arcade {
             IntPtr window = game.MainWindowHandle;
             IntPtr foreground = Native.GetForegroundWindow();
             if ((window != IntPtr.Zero && foreground == window) ||
-                (foreground != Handle && foreground != IntPtr.Zero)) {
+                (String.IsNullOrEmpty(windowProcess) && foreground != Handle && foreground != IntPtr.Zero)) {
                 gameFocusUntil = 0;
             } else if (window != IntPtr.Zero) {
+                if (!String.IsNullOrEmpty(windowProcess) && Native.IsIconic(window)) Native.ShowWindowAsync(window, RestoreWindow);
                 Native.SetForegroundWindow(window);
             }
         }
 
+        void FindGameWindow(double now) {
+            if (now < nextWindowCheck) return;
+            nextWindowCheck = now + GameFocusPollInterval;
+
+            var candidates = Process.GetProcessesByName(windowProcess);
+            try {
+                int match = -1;
+                int visibleCount = 0;
+                for (int i = 0; i < candidates.Length; i++) {
+                    var candidate = candidates[i];
+                    if (candidate.HasExited || candidate.SessionId != sessionId) continue;
+                    windowLaunchUntil = now + WindowLaunchTimeout;
+                    if (candidate.MainWindowHandle == IntPtr.Zero) continue;
+                    match = i;
+                    visibleCount++;
+                    if (candidate.Id == game.Id) break;
+                }
+                if (match < 0 || (visibleCount > 1 && candidates[match].Id != game.Id)) return;
+                game.Dispose();
+                game = candidates[match];
+                candidates[match] = null;
+                windowLaunchUntil = 0;
+                nextGameFocusCheck = now;
+                gameFocusUntil = now + GameFocusTimeout;
+            } finally {
+                foreach (var candidate in candidates)
+                    if (candidate != null) candidate.Dispose();
+            }
+        }
+
+        void LaunchGame(int gate) {
+            launchingGate = gate;
+            showLoadingBanner = true;
+            Refresh();
+            TopMost = false;
+            game = Library.Start(library.Exits[gate], out windowProcess);
+            gameExit = new GameExit();
+            nextGameFocusCheck = nextWindowCheck = Now;
+            gameFocusUntil = nextGameFocusCheck + GameFocusTimeout;
+            windowLaunchUntil = !String.IsNullOrEmpty(windowProcess) ? nextWindowCheck + WindowLaunchTimeout : 0;
+        }
+
         void Frame() {
             double now=Now, dt=Math.Min(.05,now-last); last=now;
+            if (startingGame) return;
             bool buttonsHeld = Native.ExitButtonsHeld(library.GameExitButtons);
             if (shutdownHotkey.Update(game != null, buttonsHeld, now)) {
                 RequestShutdown();
                 return;
             }
             if(game!=null) {
-                if(!game.HasExited) {
+                if (windowLaunchUntil != 0) {
+                    try { FindGameWindow(now); }
+                    catch (Win32Exception ex) { LogError(ex); }
+                    catch (InvalidOperationException ex) { LogError(ex); }
+                    if (windowLaunchUntil != 0 && (now < windowLaunchUntil || !game.HasExited)) return;
+                }
+                bool windowTimedOut = windowLaunchUntil != 0;
+                if(!windowTimedOut && !game.HasExited) {
                     try {
                         FocusGame(now);
+                        if (showLoadingBanner && now >= gameFocusUntil) {
+                            showLoadingBanner = false;
+                            Invalidate();
+                        }
                         gameExit.Update(game, buttonsHeld, now);
                     }
                     catch(Win32Exception ex) { if(!game.HasExited) LogError(ex); }
                     catch(InvalidOperationException ex) { if(!game.HasExited) LogError(ex); }
                     return;
                 }
+                showLoadingBanner=false;
                 game.Dispose(); game=null; gameExit=null; maze.Respawn(); TopMost=true; Activate(); Native.SetForegroundWindow(Handle);
                 maze.RestorePellets(now);
-                sounds.Play(MazeCue.Returned,now);
+                if (windowTimedOut) {
+                    windowLaunchUntil = 0;
+                    failedGate = launchingGate;
+                    flashUntil = now + 1.5;
+                    LogError(new TimeoutException(windowProcess + " did not open a window within 60 seconds."));
+                    sounds.Play(MazeCue.LaunchFailed, now);
+                } else sounds.Play(MazeCue.Returned,now);
             } else {
                 int input=Native.Stick();
+                if (waitForNeutralStick) {
+                    if (input==0) waitForNeutralStick=false;
+                    input=0;
+                }
                 int gate=maze.Tick(dt,input==0?keyDirection:input,now);
                 if(gate>=0) {
-                    maze.Respawn(); keyDirection=0;
+                    startingGame=true; waitForNeutralStick=true; maze.Respawn(); keyDirection=0;
                     try {
-                        TopMost=false;
-                        game=Library.Start(library.Exits[gate]);
-                        gameExit=new GameExit();
-                        nextGameFocusCheck=Now;
-                        gameFocusUntil=nextGameFocusCheck+GameFocusTimeout;
-                    } catch(Exception ex) { TopMost=true; failedGate=gate; flashUntil=Now+1.5; LogError(ex); }
+                        LaunchGame(gate);
+                    } catch(Exception ex) { showLoadingBanner=false; TopMost=true; failedGate=gate; flashUntil=Now+1.5; LogError(ex); }
+                    finally { startingGame=false; }
                     sounds.Play(game!=null?MazeCue.Launch:MazeCue.LaunchFailed,Now);
                 } else sounds.Play(maze.LastCue,now);
             }
@@ -207,6 +286,20 @@ namespace Arcade {
             g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             for(int i=0;i<4;i++) Card(g,i);
             DrawMaze(g);
+            if (showLoadingBanner) {
+                var area = new Rectangle(540, 470, 840, 140);
+                Box(g, Ink, area.X, area.Y, area.Width, area.Height);
+                Box(g, GateAccents[launchingGate], area.X, area.Y, area.Width, 6);
+                string title = library.Exits[launchingGate].Title;
+                string label = String.IsNullOrWhiteSpace(title) ? "Spiel wird gestartet …" : title.Trim() + " wird gestartet …";
+                using (var font = new Font("Segoe UI", 40, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var brush = new SolidBrush(Paper))
+                using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center,
+                    FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter }) {
+                    area.Inflate(-24, -10);
+                    g.DrawString(label, font, brush, area, format);
+                }
+            }
         }
         void Card(Graphics g,int i) {
             bool right=i%2==1;
