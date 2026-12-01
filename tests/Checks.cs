@@ -5,6 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Xml.Serialization;
+using HIDMaestro;
 
 namespace Arcade {
     class Checks {
@@ -81,6 +82,17 @@ namespace Arcade {
             Check(maze.Player.Next==junction && maze.Player.Progress>.2,"A wall interrupted forward movement");
         }
         static void CheckPadMapping() {
+            using var context = new HMContext();
+            context.LoadDefaultProfiles();
+            var profile = context.GetProfile("xbox-360-wired");
+            Check(profile != null, "HIDMaestro Xbox 360 profile missing");
+            var neutral = new PadReport().ToState(profile);
+            Check(neutral.Buttons == HMButton.None && neutral.Hat == HMHat.None &&
+                  neutral.Axes[profile.Sticks[0].YAxis] == .5f, "Virtual controller did not start neutral");
+            var diagonal = new PadReport { Buttons=0x1009, LY=short.MaxValue, RX=short.MinValue, LT=255 }.ToState(profile);
+            Check(diagonal.Buttons==HMButton.A && diagonal.Hat==HMHat.NorthEast &&
+                  diagonal.Axes[profile.Sticks[0].YAxis]==0 && diagonal.Axes[profile.Sticks[1].XAxis]==0 &&
+                  diagonal.Axes[profile.Triggers[0].Axis]==1, "HIDMaestro report mapping failed");
             var bindings = new[] {
                 new PadBinding { Device=0, Input=37, Target=PadTarget.LeftRight },
                 new PadBinding { Device=0, Input=39, Target=PadTarget.LeftLeft },

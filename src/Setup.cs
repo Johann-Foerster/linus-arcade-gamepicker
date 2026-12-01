@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -13,7 +15,11 @@ namespace Arcade {
         readonly Timer captureTimer=new Timer { Interval=50 };
         readonly Stopwatch captureClock=new Stopwatch();
         readonly PictureBox[] previews=new PictureBox[4];
-        [STAThread] static void Main() {
+        readonly List<Button> driverButtons=new List<Button>();
+        readonly List<Label> driverLabels=new List<Label>();
+        bool installing;
+        [STAThread] static void Main(string[] args) {
+            if (args.Length==1 && args[0]=="--install-driver") { Environment.ExitCode=DriverInstaller.Install(); return; }
             Native.SetProcessDPIAware(); Application.EnableVisualStyles();
             try { Application.Run(new Setup(Library.Read())); }
             catch(Exception ex) { MessageBox.Show(ex.Message+"\n\nLibrary: "+Library.FileName,"Arcade Setup",MessageBoxButtons.OK,MessageBoxIcon.Error); }
@@ -28,6 +34,8 @@ namespace Arcade {
             root.Controls.Add(tabs,0,1);
             for(int i=0;i<4;i++) AddPage(i);
             AddControllerPage();
+            RefreshDriverStatus();
+            Activated += delegate { if (!installing) RefreshDriverStatus(); };
             captureTimer.Tick+=(s,e)=>CaptureExitButtons();
             Disposed+=(s,e)=>captureTimer.Dispose();
             var footer=new FlowLayoutPanel { AutoSize=true,Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(0,10,0,0) };
@@ -53,6 +61,7 @@ namespace Arcade {
             captureStatus.Text=library.GameExitButtons!=null && library.GameExitButtons.Length==2
                 ? "Exit buttons configured." : "Exit buttons have not been configured.";
             controls.Controls.Add(captureStatus);
+            controls.Controls.Add(DriverPanel());
             page.Controls.Add(controls);
         }
         void CaptureExitButtons() {
@@ -91,7 +100,14 @@ namespace Arcade {
             Field(grid,5,"Thumbnail",exit.Image,v=>{ exit.Image=v; Preview(i); },"Images|*.png;*.jpg;*.jpeg;*.bmp;*.gif");
             var combine = new CheckBox { Text="Combine arcade controllers as one Xbox controller", AutoSize=true, Checked=exit.CombineControllers };
             var editPad = new Button { Text="Map Xbox controls…", AutoSize=true };
-            combine.CheckedChanged += delegate { exit.CombineControllers=combine.Checked; status.Text="Unsaved changes"; };
+            var driverPanel=DriverPanel();
+            driverPanel.Visible=combine.Checked;
+            combine.CheckedChanged += delegate {
+                exit.CombineControllers=combine.Checked;
+                driverPanel.Visible=combine.Checked;
+                if (combine.Checked && !installing) RefreshDriverStatus();
+                status.Text="Unsaved changes";
+            };
             editPad.Click += delegate {
                 using (var editor = new PadEditor(exit.PadBindings)) if (editor.ShowDialog(this)==DialogResult.OK) {
                     exit.PadBindings=editor.Bindings; status.Text="Unsaved changes";
@@ -99,9 +115,51 @@ namespace Arcade {
             };
             grid.Controls.Add(combine,0,6); grid.SetColumnSpan(combine,2); grid.Controls.Add(editPad,2,6);
             previews[i]=new PictureBox { SizeMode=PictureBoxSizeMode.Zoom,Width=304,Height=126,BackColor=Color.FromArgb(24,43,48),Margin=new Padding(4,14,0,4) };
-            grid.Controls.Add(previews[i],1,7); Preview(i);
+            grid.Controls.Add(driverPanel,0,7); grid.SetColumnSpan(driverPanel,3);
+            grid.Controls.Add(previews[i],1,8); Preview(i);
             var hint=new Label { Text="For launchers, enter the game window’s executable name. Leave blank for automatic detection.", AutoSize=true,Dock=DockStyle.Top,Margin=new Padding(4,12,4,4) };
-            grid.Controls.Add(hint,0,8); grid.SetColumnSpan(hint,3);
+            grid.Controls.Add(hint,0,9); grid.SetColumnSpan(hint,3);
+        }
+        FlowLayoutPanel DriverPanel() {
+            var panel=new FlowLayoutPanel { AutoSize=true, AutoSizeMode=AutoSizeMode.GrowAndShrink };
+            var label=new Label { AutoSize=true, Anchor=AnchorStyles.Left };
+            var button=new Button { AutoSize=true, Text="Install HIDMaestro…" };
+            driverLabels.Add(label); driverButtons.Add(button);
+            panel.Controls.Add(label); panel.Controls.Add(button);
+            button.Click += async delegate {
+                if (installing || RefreshDriverStatus()) return;
+                installing=true;
+                foreach (var b in driverButtons) b.Enabled=false;
+                try {
+                    int code=await DriverInstaller.InstallAsync(Handle,SetDriverMessage);
+                    if (IsDisposed) return;
+                    bool installed=RefreshDriverStatus();
+                    if (code==3010 || code==1641)
+                        MessageBox.Show(this,"Windows needs a restart to finish the driver installation.", "HIDMaestro");
+                    else if (code!=0 || !installed)
+                        MessageBox.Show(this,"Installer exit code " + code + ". " + driverLabels[0].Text, "HIDMaestro");
+                } catch (Win32Exception ex) {
+                    if (!IsDisposed) MessageBox.Show(this,ex.NativeErrorCode==1223 ? "Installation cancelled." : ex.Message,"HIDMaestro");
+                } catch (Exception ex) {
+                    if (!IsDisposed) MessageBox.Show(this,ex.Message,"HIDMaestro");
+                } finally {
+                    installing=false;
+                    if (!IsDisposed) {
+                        RefreshDriverStatus();
+                        foreach (var b in driverButtons) b.Enabled=true;
+                    }
+                }
+            };
+            return panel;
+        }
+        void SetDriverMessage(string message) {
+            foreach (var label in driverLabels) label.Text=message;
+        }
+        bool RefreshDriverStatus() {
+            bool installed=DriverInstaller.Installed();
+            SetDriverMessage(installed ? "HIDMaestro driver installed." : "Xbox controller mapping requires the HIDMaestro driver.");
+            foreach (var button in driverButtons) button.Visible=!installed;
+            return installed;
         }
         void Preview(int i) {
             var box=previews[i]; if(box==null) return;

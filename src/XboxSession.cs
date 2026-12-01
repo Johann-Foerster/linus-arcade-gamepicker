@@ -1,8 +1,13 @@
+using HIDMaestro;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Threading;
+using System.Threading.Tasks;
 using System;
 using System.Runtime.InteropServices;
-using Nefarius.ViGEm.Client;
-using Nefarius.ViGEm.Client.Targets;
-using Nefarius.ViGEm.Client.Targets.Xbox360;
 
 namespace Arcade {
     public enum PadTarget {
@@ -81,54 +86,111 @@ namespace Arcade {
             report.RY = Axis(Held(active, PadTarget.RightUp), Held(active, PadTarget.RightDown));
             return report;
         }
+        internal HMGamepadState ToState(HMProfile profile) {
+            HMButton buttons=HMButton.None;
+            for (int i=0;i<10;i++)
+                if ((Buttons & masks[i]) != 0) buttons |= (HMButton)(1u << i);
+            int x=((Buttons & 8)!=0 ? 1 : 0)-((Buttons & 4)!=0 ? 1 : 0);
+            int y=((Buttons & 2)!=0 ? 1 : 0)-((Buttons & 1)!=0 ? 1 : 0);
+            HMHat hat = (x,y) switch {
+                (0,-1)=>HMHat.North, (1,-1)=>HMHat.NorthEast, (1,0)=>HMHat.East,
+                (1,1)=>HMHat.SouthEast, (0,1)=>HMHat.South, (-1,1)=>HMHat.SouthWest,
+                (-1,0)=>HMHat.West, (-1,-1)=>HMHat.NorthWest, _=>HMHat.None
+            };
+            return new HMGamepadState { Buttons=buttons, Hat=hat,
+                Axes=HMGamepadStateHelpers.StandardAxes(profile, Unit(LX), 1-Unit(LY), Unit(RX), 1-Unit(RY), LT/255f, RT/255f) };
+        }
+        static float Unit(short axis) { return axis==0 ? .5f : axis>0 ? 1f : 0f; }
         static bool Held(uint active, PadTarget target) { return (active & (1u << (int)target)) != 0; }
     }
 
+    // Keep game launches at the cabinet user's privilege level. Only the device
+    // worker requests elevation. Closing the pipe releases its controller.
     sealed class XboxSession : IDisposable {
-        ViGEmClient client;
-        IXbox360Controller pad;
-        bool connected;
-        readonly PadBinding[] bindings;
-        readonly ulong[] states = new ulong[Native.JoystickSlots];
-        readonly bool[] sources = new bool[Native.JoystickSlots];
+        readonly NamedPipeServerStream pipe;
+        Process worker;
 
         internal XboxSession(PadBinding[] bindings) {
-            this.bindings = bindings;
-            if (bindings == null || bindings.Length == 0) throw new InvalidOperationException("Assign Xbox controls in Arcade Setup.");
-            foreach (var b in bindings) {
+            if (bindings == null || bindings.Length == 0 || bindings.Length > 48)
+                throw new InvalidOperationException("Assign Xbox controls in Arcade Setup.");
+            if (!DriverInstaller.Installed())
+                throw new InvalidOperationException("Install HIDMaestro in Arcade Setup first.");
+            byte[] mapping = new byte[bindings.Length * 3];
+            for (int i=0; i<bindings.Length; i++) {
+                var b = bindings[i];
                 if (b == null || !b.Valid) throw new InvalidOperationException("Invalid Xbox assignment in Arcade Setup.");
-                if (!Native.ReadPad(b.Device, out states[b.Device]))
-                    throw new InvalidOperationException("Connect controller " + (b.Device + 1) + " before launching.");
-                sources[b.Device] = true;
+                mapping[i*3] = (byte)b.Target;
+                mapping[i*3+1] = (byte)b.Device;
+                mapping[i*3+2] = (byte)b.Input;
             }
+            string id = Guid.NewGuid().ToString("N");
+            var access = new PipeSecurity();
+            using (var user = WindowsIdentity.GetCurrent())
+                access.AddAccessRule(new PipeAccessRule(user.User, PipeAccessRights.FullControl, AccessControlType.Allow));
+            access.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid,null),
+                PipeAccessRights.ReadWrite, AccessControlType.Allow));
+            pipe = NamedPipeServerStreamAcl.Create("LinusArcade-"+id, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 0, 0, access);
             try {
-                client = new ViGEmClient();
-                pad = client.CreateXbox360Controller();
-                pad.AutoSubmitReport = false;
-                pad.Connect();
-                connected = true;
-                Update();
-            } catch (Exception ex) {
-                Dispose();
-                throw new InvalidOperationException("Could not connect the virtual Xbox controller. Check ViGEmBus and free Xbox controller slots. " + ex.Message, ex);
-            }
+                worker = Process.Start(new ProcessStartInfo(Environment.ProcessPath) {
+                    UseShellExecute=true, Verb="runas", ArgumentList={ "--controller", id, Convert.ToBase64String(mapping) }
+                });
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                pipe.WaitForConnectionAsync(timeout.Token).GetAwaiter().GetResult();
+                using var reader = new StreamReader(pipe, leaveOpen:true);
+                var response = reader.ReadLineAsync(timeout.Token).AsTask().GetAwaiter().GetResult();
+                if (response != "READY") throw new InvalidOperationException(response ?? "HIDMaestro worker stopped during startup.");
+            } catch { Dispose(); throw; }
         }
+
         internal void Update() {
-            for (int i = 0; i < sources.Length; i++)
-                if (sources[i]) sources[i] = Native.ReadPad(i, out states[i]);
-            var report = PadReport.Compose(bindings, states);
-            pad.SetButtonsFull(report.Buttons);
-            pad.SetSliderValue(Xbox360Slider.LeftTrigger, report.LT);
-            pad.SetSliderValue(Xbox360Slider.RightTrigger, report.RT);
-            pad.SetAxisValue(Xbox360Axis.LeftThumbX, report.LX);
-            pad.SetAxisValue(Xbox360Axis.LeftThumbY, report.LY);
-            pad.SetAxisValue(Xbox360Axis.RightThumbX, report.RX);
-            pad.SetAxisValue(Xbox360Axis.RightThumbY, report.RY);
-            pad.SubmitReport();
+            if (worker.HasExited) throw new InvalidOperationException("The HIDMaestro controller stopped. Relaunch the game.");
         }
         public void Dispose() {
-            try { if (connected) pad.Disconnect(); }
-            finally { connected = false; pad = null; if (client != null) client.Dispose(); client = null; }
+            pipe.Dispose();
+            worker?.Dispose();
+        }
+
+        internal static void RunWorker(string id, string encoded) {
+            if (!Guid.TryParseExact(id,"N",out _) || encoded.Length > 192) return;
+            using var channel = new NamedPipeClientStream(".", "LinusArcade-"+id, PipeDirection.InOut,
+                PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+            channel.Connect(10000);
+            using var reply = new StreamWriter(channel, leaveOpen:true) { AutoFlush=true };
+            var mapping = Convert.FromBase64String(encoded);
+            try {
+                if (mapping.Length == 0 || mapping.Length % 3 != 0) throw new InvalidDataException("Invalid controller mapping.");
+                var bindings = new PadBinding[mapping.Length/3];
+                var sources = new bool[Native.JoystickSlots];
+                var inputs = new ulong[Native.JoystickSlots];
+                for (int i=0; i<bindings.Length; i++) {
+                    var b = new PadBinding { Target=(PadTarget)mapping[i*3], Device=mapping[i*3+1], Input=mapping[i*3+2] };
+                    if (!b.Valid) throw new InvalidDataException("Invalid controller mapping.");
+                    if (!Native.ReadPad(b.Device,out inputs[b.Device]))
+                        throw new InvalidOperationException("Connect controller " + (b.Device+1) + " before launching.");
+                    sources[b.Device] = true;
+                    bindings[i] = b;
+                }
+                using var ctx = new HMContext();
+                if (!ctx.IsDriverInstalled) throw new InvalidOperationException("Install HIDMaestro in Arcade Setup first.");
+                ctx.LoadDefaultProfiles();
+                var profile = ctx.GetProfile("xbox-360-wired") ?? throw new InvalidOperationException("Xbox profile missing.");
+                using var pad = ctx.CreateController(profile);
+                var stop = channel.ReadAsync(new byte[1]).AsTask();
+                PadReport? previous = null;
+                while (!stop.IsCompleted) {
+                    for (int i=0;i<sources.Length;i++)
+                        if (sources[i]) sources[i]=Native.ReadPad(i,out inputs[i]);
+                    var report = PadReport.Compose(bindings,inputs);
+                    if (!report.Equals(previous)) pad.SubmitState(report.ToState(profile));
+                    if (!previous.HasValue) reply.WriteLine("READY");
+                    previous = report;
+                    Thread.Sleep(12);
+                }
+            } catch (Exception ex) {
+                try { reply.WriteLine(ex.Message.ReplaceLineEndings(" ")); } catch (IOException) { }
+                throw;
+            }
         }
     }
 }

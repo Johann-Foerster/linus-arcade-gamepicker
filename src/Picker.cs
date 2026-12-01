@@ -96,7 +96,12 @@ namespace Arcade {
         static readonly Color[] GhostColors={GateAccents[0],GateAccents[1],GateAccents[2],Color.FromArgb(244,109,159),Color.FromArgb(110,174,255)};
         const int CellWidth=54, CellHeight=72, LeftEdge=(1920-Maze.Width*CellWidth)/2;
 
-        [STAThread] static void Main() {
+        [STAThread] static void Main(string[] args) {
+            if (args.Length == 3 && args[0] == "--controller") {
+                try { XboxSession.RunWorker(args[1],args[2]); }
+                catch(Exception ex) { LogError(ex); Environment.ExitCode=1; }
+                return;
+            }
             bool owner;
             using(var mutex=new Mutex(true,"Local\\LinusArcadePicker",out owner)) {
                 if(!owner) return;
