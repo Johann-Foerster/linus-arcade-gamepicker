@@ -89,10 +89,19 @@ namespace Arcade {
             Field(grid,3,"Window process",exit.WindowProcess,v=>exit.WindowProcess=v,"Executables (*.exe)|*.exe",true);
             Field(grid,4,"Start in folder",exit.Folder,v=>exit.Folder=v,"folder");
             Field(grid,5,"Thumbnail",exit.Image,v=>{ exit.Image=v; Preview(i); },"Images|*.png;*.jpg;*.jpeg;*.bmp;*.gif");
+            var combine = new CheckBox { Text="Combine arcade controllers as one Xbox controller", AutoSize=true, Checked=exit.CombineControllers };
+            var editPad = new Button { Text="Map Xbox controls…", AutoSize=true };
+            combine.CheckedChanged += delegate { exit.CombineControllers=combine.Checked; status.Text="Unsaved changes"; };
+            editPad.Click += delegate {
+                using (var editor = new PadEditor(exit.PadBindings)) if (editor.ShowDialog(this)==DialogResult.OK) {
+                    exit.PadBindings=editor.Bindings; status.Text="Unsaved changes";
+                }
+            };
+            grid.Controls.Add(combine,0,6); grid.SetColumnSpan(combine,2); grid.Controls.Add(editPad,2,6);
             previews[i]=new PictureBox { SizeMode=PictureBoxSizeMode.Zoom,Width=304,Height=126,BackColor=Color.FromArgb(24,43,48),Margin=new Padding(4,14,0,4) };
-            grid.Controls.Add(previews[i],1,6); Preview(i);
+            grid.Controls.Add(previews[i],1,7); Preview(i);
             var hint=new Label { Text="For launchers, enter the game window’s executable name. Leave blank for automatic detection.", AutoSize=true,Dock=DockStyle.Top,Margin=new Padding(4,12,4,4) };
-            grid.Controls.Add(hint,0,7); grid.SetColumnSpan(hint,3);
+            grid.Controls.Add(hint,0,8); grid.SetColumnSpan(hint,3);
         }
         void Preview(int i) {
             var box=previews[i]; if(box==null) return;
@@ -120,6 +129,7 @@ namespace Arcade {
                 if(e.Target.Length>0 && (!File.Exists(e.Target) || !(String.Equals(Path.GetExtension(e.Target),".exe",StringComparison.OrdinalIgnoreCase) || String.Equals(Path.GetExtension(e.Target),".lnk",StringComparison.OrdinalIgnoreCase)))) problem="Select an existing EXE or LNK file.";
                 else if(e.Image.Length>0 && previews[i].Image==null) problem="Select a readable thumbnail.";
                 else if(e.Folder.Length>0 && !Directory.Exists(e.Folder)) problem="Select an existing working directory.";
+                else if(e.CombineControllers && (e.PadBindings==null || e.PadBindings.Length==0)) problem="Assign at least one Xbox control.";
                 if(problem!=null) { tabs.SelectedIndex=i; MessageBox.Show(this,problem,"Check "+Library.Positions[i]); return; }
             }
             try { library.Save(); status.Text="Saved. Changes apply at picker startup."; }
@@ -127,4 +137,3 @@ namespace Arcade {
         }
     }
 }
-

@@ -83,6 +83,7 @@ namespace Arcade {
         int keyDirection;
         bool startingGame, waitForNeutralStick, showLoadingBanner;
         Process game;
+        XboxSession xbox;
         GameExit gameExit;
         double gameFocusUntil, nextGameFocusCheck;
         double windowLaunchUntil, nextWindowCheck;
@@ -118,7 +119,7 @@ namespace Arcade {
             Deactivate+=(s,e)=>keyDirection=0;
             Disposed+=(s,e)=>sounds.Dispose();
             FormClosed+=(s,e)=>{
-                timer.Dispose(); Cursor.Show(); Native.SetThreadExecutionState(0x80000000);
+                CloseXbox(); timer.Dispose(); Cursor.Show(); Native.SetThreadExecutionState(0x80000000);
                 foreach(var im in covers) if(im!=null) im.Dispose();
                 if(game!=null) game.Dispose();
                 if(exiting && Native.GetShellWindow()==IntPtr.Zero)
@@ -204,11 +205,18 @@ namespace Arcade {
             }
         }
 
+        void CloseXbox() {
+            if (xbox == null) return;
+            try { xbox.Dispose(); } catch (Exception ex) { LogError(ex); }
+            xbox = null;
+        }
+
         void LaunchGame(int gate) {
             launchingGate = gate;
             showLoadingBanner = true;
             Refresh();
             TopMost = false;
+            if (library.Exits[gate].CombineControllers) xbox = new XboxSession(library.Exits[gate].PadBindings);
             game = Library.Start(library.Exits[gate], out windowProcess);
             gameExit = new GameExit();
             nextGameFocusCheck = nextWindowCheck = Now;
@@ -225,6 +233,9 @@ namespace Arcade {
                 return;
             }
             if(game!=null) {
+                if (xbox != null) {
+                    try { xbox.Update(); } catch (Exception ex) { CloseXbox(); LogError(ex); }
+                }
                 if (windowLaunchUntil != 0) {
                     try { FindGameWindow(now); }
                     catch (Win32Exception ex) { LogError(ex); }
@@ -246,6 +257,7 @@ namespace Arcade {
                     return;
                 }
                 showLoadingBanner=false;
+                CloseXbox();
                 game.Dispose(); game=null; gameExit=null; maze.Respawn(); TopMost=true; Activate(); Native.SetForegroundWindow(Handle);
                 maze.RestorePellets(now);
                 if (windowTimedOut) {
@@ -266,7 +278,7 @@ namespace Arcade {
                     startingGame=true; waitForNeutralStick=true; maze.Respawn(); keyDirection=0;
                     try {
                         LaunchGame(gate);
-                    } catch(Exception ex) { showLoadingBanner=false; TopMost=true; failedGate=gate; flashUntil=Now+1.5; LogError(ex); }
+                    } catch(Exception ex) { CloseXbox(); showLoadingBanner=false; TopMost=true; failedGate=gate; flashUntil=Now+1.5; LogError(ex); }
                     finally { startingGame=false; }
                     sounds.Play(game!=null?MazeCue.Launch:MazeCue.LaunchFailed,Now);
                 } else sounds.Play(maze.LastCue,now);
@@ -366,5 +378,3 @@ namespace Arcade {
         }
     }
 }
-
-

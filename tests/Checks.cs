@@ -80,6 +80,45 @@ namespace Arcade {
             maze.Tick(.1/5.25,1,7);
             Check(maze.Player.Next==junction && maze.Player.Progress>.2,"A wall interrupted forward movement");
         }
+        static void CheckPadMapping() {
+            var bindings = new[] {
+                new PadBinding { Device=0, Input=37, Target=PadTarget.LeftRight },
+                new PadBinding { Device=0, Input=39, Target=PadTarget.LeftLeft },
+                new PadBinding { Device=1, Input=32, Target=PadTarget.RightUp },
+                new PadBinding { Device=1, Input=31, Target=PadTarget.A },
+                new PadBinding { Device=0, Input=4, Target=PadTarget.RT },
+                new PadBinding { Device=0, Input=1, Target=PadTarget.A, Slot=1 }
+            };
+            var states = new[] { (1UL << 37) | 16, (1UL << 32) | (1UL << 31) };
+            var report = PadReport.Compose(bindings, states);
+            Check(report.LX==32767 && report.RY==32767 && report.Buttons==0x1000 && report.RT==255, "Simultaneous Xbox mapping failed");
+            states[0] |= 1UL << 39;
+            states[1] = 0;
+            report = PadReport.Compose(bindings, states);
+            Check(report.LX==0 && report.RY==0 && report.Buttons==0, "Release or opposite directions failed");
+            states[0] = 2;
+            states[1] = 1UL << 31;
+            Check(PadReport.Compose(bindings, states).Buttons==0x1000, "Overlapping A inputs failed");
+            states[1] = 0;
+            Check(PadReport.Compose(bindings, states).Buttons==0x1000, "Releasing one A input released both");
+            states[0] = 0;
+            Check(PadReport.Compose(bindings, states).Buttons==0, "Releasing both A inputs left A held");
+            using (var editor = new PadEditor(bindings)) Check(editor.Bindings.Length==bindings.Length, "Mapping editor lost assignments");
+            var serializer = new System.Xml.Serialization.XmlSerializer(typeof(Exit));
+            using (var stream = new MemoryStream()) {
+                serializer.Serialize(stream, new Exit { CombineControllers=true, PadBindings=bindings });
+                stream.Position=0;
+                var restored=(Exit)serializer.Deserialize(stream);
+                Check(restored.CombineControllers && restored.PadBindings[3].Input==31, "Xbox profile persistence failed");
+                using (var editor = new PadEditor(restored.PadBindings)) {
+                    var pair = Array.FindAll(editor.Bindings, b=>b.Target==PadTarget.A);
+                    Check(pair.Length==2 && pair[0].Device==1 && pair[0].Slot==0 && pair[1].Device==0 && pair[1].Slot==1,
+                          "Editor lost an alternative input after reloading");
+                }
+            }
+            using (var reader = new StringReader("<Exit><Title>Legacy</Title></Exit>"))
+                Check(!((Exit)serializer.Deserialize(reader)).CombineControllers, "Legacy profile enabled Xbox emulation");
+        }
         static void CheckShutdownHotkey() {
             var hotkey = new ShutdownHotkey();
             Check(!hotkey.Update(false, true, 0), "Shutdown triggered on initial press");
@@ -114,6 +153,7 @@ namespace Arcade {
             CheckPelletRespawns();
             CheckTurnTolerance();
             CheckShutdownHotkey();
+            CheckPadMapping();
             for(int i=0;i<4;i++) {
                 var gate=Maze.Gates[i];
                 maze.Respawn(); maze.Player=new Runner(new Point(i%2==0?1:21,gate.Y));
@@ -146,7 +186,7 @@ namespace Arcade {
                 }
                 using(var setup=new Setup(new Library())) { setup.PerformLayout(); }
                 Native.Stick();
-                Console.WriteLine("Passed maze connectivity, four exit triggers, player and pellet respawns, executable and shortcut launches, controller exit and shutdown timing, rendering, setup construction and input polling.");
+                Console.WriteLine("Passed maze connectivity, four exit triggers, player and pellet respawns, executable and shortcut launches, controller exit and shutdown timing, rendering, setup construction, Xbox mapping and input polling.");
             } finally { File.Delete(shortcut); Directory.Delete(dir); }
         }
     }

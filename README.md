@@ -6,13 +6,21 @@ A fullscreen Windows cabinet picker with an original pellet maze, five ghosts an
 
 [Download the latest Windows ZIP](https://github.com/Johann-Foerster/linus-arcade-gamepicker/releases/latest/download/LinusArcade.zip)
 
-1. Run `build.cmd` on Windows 11 to create the two executables in `bin`, or extract the prebuilt cabinet ZIP. The build uses the .NET Framework compiler included with Windows. Place both executables in a permanent local folder such as `C:\Arcade`.
+1. Run `build.cmd` on Windows 11 to create the two executables in `bin`, or extract the prebuilt cabinet ZIP. The build uses the .NET Framework compiler included with Windows. Place both executables and the included Nefarius.ViGEm.Client.dll in a permanent local folder such as `C:\Arcade`.
 2. Sign into the Windows account used for cabinet autologin. Open `ArcadeSetup.exe` with a keyboard and mouse. Configure each exit with an application, optional arguments, working folder and thumbnail. Numbered setup tabs correspond to the four physical exit positions. The title is a setup reference. Game selection uses artwork alone.
 3. Use an EXE or a normal Windows shortcut to an EXE. The picker keeps the shortcut's arguments and working folder. The setup arguments are appended. An explicit setup folder overrides the shortcut's folder. Quote individual paths containing spaces in the arguments field. For an emulator, select the emulator executable and supply the ROM path and fullscreen option as arguments.
 4. Click **Save games** and start `ArcadePicker.exe`. Use the game or emulator's own fullscreen settings. The picker stays open underneath the game and resumes when the game process exits, including an abnormal exit. For launchers, set **Window process** to the executable name that owns the game window. With this field empty, the picker reads the single executable listed in a neighboring MicrosoftGame.config (including Minecraft for Windows), or follows the launched process when no such entry is available.
 5. Test both controllers, all four launches and game exits. **Alt+F4** on the picker opens the desktop for maintenance. Start the picker again after editing its setup.
 
 Settings are stored in `%LOCALAPPDATA%\Linus Arcade\games.xml` for the cabinet user. Thumbnails and games are referenced at their original paths. A failed launch flashes the exit and returns the player to the center. The latest launch or library error is recorded in `last-error.txt` beside the settings.
+
+## Combine two arcade sticks for one player
+
+Install the [official ViGEmBus 1.22.0 Windows driver](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0) once on the cabinet to enable virtual Xbox output. The project is archived. The picker ships with the matching managed client library from [NuGet](https://www.nuget.org/packages/Nefarius.ViGEm.Client/1.21.256). The driver is optional for games with the feature switched off.
+
+In the desired game tab, enable **Combine arcade controllers as one Xbox controller** and open **Map Xbox controls…**. Click a control in the diagram and press the desired arcade button or move either stick in one direction. To add an alternative for the same Xbox control, select **Input 2** and press the second physical input. Switch between **Input 1** and **Input 2** to replace or clear either assignment. The target stays active while either input is held. For Minecraft for Windows, assign the first arcade stick to the four left-stick arrows for movement and the second to the four right-stick arrows for looking. Assign triggers, face buttons, shoulders, D-pad, stick clicks, Back and Start as needed. Arcade directions and triggers produce full deflection or neutral. Assigned targets light up green while held. Click **Apply mapping**, **Save games**, then restart the picker.
+
+The picker connects one virtual Xbox 360 controller before launching this game and disconnects it on return. Windows can still expose the physical controllers to the game. Keep them in the same USB ports and check the mapping if Windows renumbers them. If a stick is unplugged during play, reconnect it and relaunch the game. Minecraft for Windows (Bedrock) supports gamepads. Java Edition requires additional controller support.
 
 ## Exit a game or shut down with the controllers
 

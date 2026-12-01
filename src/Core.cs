@@ -7,6 +7,8 @@ using System.Runtime.InteropServices;
 
 namespace Arcade {
     public class Exit {
+        public bool CombineControllers;
+        public PadBinding[] PadBindings = new PadBinding[0];
         public string WindowProcess = "";
         public string Title = "", Image = "", Target = "", Arguments = "", Folder = "";
     }
@@ -89,7 +91,7 @@ namespace Arcade {
             });
         }
     }
-    static class Native {
+    static partial class Native {
         [DllImport("user32.dll")] internal static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")] internal static extern IntPtr GetShellWindow();
         [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
@@ -154,4 +156,3 @@ namespace Arcade {
         }
     }
 }
-
