@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Arcade {
@@ -34,13 +35,13 @@ namespace Arcade {
             root.Controls.Add(tabs,0,1);
             for(int i=0;i<4;i++) AddPage(i);
             AddControllerPage();
-            RefreshDriverStatus();
+            Shown += async delegate { await GuideDriverSetup(); };
             Activated += delegate { if (!installing) RefreshDriverStatus(); };
             captureTimer.Tick+=(s,e)=>CaptureExitButtons();
             Disposed+=(s,e)=>captureTimer.Dispose();
             var footer=new FlowLayoutPanel { AutoSize=true,Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(0,10,0,0) };
             var save=new Button { Text="Save games",AutoSize=true };
-            save.Click+=(s,e)=>SaveGames(); footer.Controls.Add(save); footer.Controls.Add(status);
+            save.Click+=async (s,e)=>await SaveGames(); footer.Controls.Add(save); footer.Controls.Add(status);
             root.Controls.Add(footer,0,2); Controls.Add(root);
         }
         void AddControllerPage() {
@@ -126,38 +127,59 @@ namespace Arcade {
             var button=new Button { AutoSize=true, Text="Install HIDMaestro…" };
             driverLabels.Add(label); driverButtons.Add(button);
             panel.Controls.Add(label); panel.Controls.Add(button);
-            button.Click += async delegate {
-                if (installing || RefreshDriverStatus()) return;
-                installing=true;
-                foreach (var b in driverButtons) b.Enabled=false;
-                try {
-                    int code=await DriverInstaller.InstallAsync(Handle,SetDriverMessage);
-                    if (IsDisposed) return;
-                    bool installed=RefreshDriverStatus();
-                    if (code==3010 || code==1641)
-                        MessageBox.Show(this,"Windows needs a restart to finish the driver installation.", "HIDMaestro");
-                    else if (code!=0 || !installed)
-                        MessageBox.Show(this,"Installer exit code " + code + ". " + driverLabels[0].Text, "HIDMaestro");
-                } catch (Win32Exception ex) {
-                    if (!IsDisposed) MessageBox.Show(this,ex.NativeErrorCode==1223 ? "Installation cancelled." : ex.Message,"HIDMaestro");
-                } catch (Exception ex) {
-                    if (!IsDisposed) MessageBox.Show(this,ex.Message,"HIDMaestro");
-                } finally {
-                    installing=false;
-                    if (!IsDisposed) {
-                        RefreshDriverStatus();
-                        foreach (var b in driverButtons) b.Enabled=true;
-                    }
-                }
-            };
+            button.Click += async delegate { await InstallDriver(); };
             return panel;
+        }
+        async Task GuideDriverSetup() {
+            if (installing) return;
+            int index=Array.FindIndex(library.Exits,e=>e.CombineControllers);
+            if (index<0 || RefreshDriverStatus()) return;
+            tabs.SelectedIndex=index;
+            string game=library.Exits[index].Title;
+            if (String.IsNullOrWhiteSpace(game)) game=Library.Positions[index];
+            string message=game+" uses Xbox controller mapping. "+driverLabels[0].Text+
+                "\n\nInstall HIDMaestro now? Windows will ask for administrator approval. "+
+                "You can also install it later on the Controllers tab.";
+            if (MessageBox.Show(this,message,"Xbox controller setup",MessageBoxButtons.YesNo,
+                MessageBoxIcon.Information)==DialogResult.Yes) await InstallDriver();
+        }
+        async Task InstallDriver() {
+            if (installing || RefreshDriverStatus()) return;
+            installing=true;
+            foreach (var b in driverButtons) b.Enabled=false;
+            try {
+                int code=await DriverInstaller.InstallAsync(Handle,SetDriverMessage);
+                if (IsDisposed) return;
+                bool installed=RefreshDriverStatus();
+                if (code==3010 || code==1641)
+                    MessageBox.Show(this,"Windows needs a restart to finish the driver installation.", "HIDMaestro");
+                else if (code!=0 || !installed)
+                    MessageBox.Show(this,"Installer exit code " + code + ". " + driverLabels[0].Text, "HIDMaestro");
+                else
+                    MessageBox.Show(this,"The Xbox controller driver is ready. Save any changes, then restart the picker and launch your game.", "HIDMaestro");
+            } catch (Win32Exception ex) {
+                if (!IsDisposed) MessageBox.Show(this,ex.NativeErrorCode==1223 ? "Installation cancelled." : ex.Message,"HIDMaestro");
+            } catch (Exception ex) {
+                if (!IsDisposed) MessageBox.Show(this,ex.Message,"HIDMaestro");
+            } finally {
+                installing=false;
+                if (!IsDisposed) {
+                    RefreshDriverStatus();
+                    foreach (var b in driverButtons) b.Enabled=true;
+                }
+            }
         }
         void SetDriverMessage(string message) {
             foreach (var label in driverLabels) label.Text=message;
         }
         bool RefreshDriverStatus() {
-            bool installed=DriverInstaller.Installed();
-            SetDriverMessage(installed ? "HIDMaestro driver installed." : "Xbox controller mapping requires the HIDMaestro driver.");
+            bool installed=false;
+            try {
+                installed=DriverInstaller.Installed();
+                SetDriverMessage(installed ? "HIDMaestro driver installed." : "The HIDMaestro driver is missing.");
+            } catch (Exception ex) {
+                SetDriverMessage("Could not check the HIDMaestro driver. "+ex.Message);
+            }
             foreach (var button in driverButtons) button.Visible=!installed;
             return installed;
         }
@@ -181,7 +203,7 @@ namespace Arcade {
             };
             grid.Controls.Add(button,2,row);
         }
-        void SaveGames() {
+        async Task SaveGames() {
             for(int i=0;i<4;i++) {
                 var e=library.Exits[i]; string problem=null;
                 if(e.Target.Length>0 && (!File.Exists(e.Target) || !(String.Equals(Path.GetExtension(e.Target),".exe",StringComparison.OrdinalIgnoreCase) || String.Equals(Path.GetExtension(e.Target),".lnk",StringComparison.OrdinalIgnoreCase)))) problem="Select an existing EXE or LNK file.";
@@ -191,7 +213,8 @@ namespace Arcade {
                 if(problem!=null) { tabs.SelectedIndex=i; MessageBox.Show(this,problem,"Check "+Library.Positions[i]); return; }
             }
             try { library.Save(); status.Text="Saved. Changes apply at picker startup."; }
-            catch(Exception ex) { MessageBox.Show(this,ex.Message,"Could not save games"); }
+            catch(Exception ex) { MessageBox.Show(this,ex.Message,"Could not save games"); return; }
+            await GuideDriverSetup();
         }
     }
 }
