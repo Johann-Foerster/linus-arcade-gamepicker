@@ -119,6 +119,7 @@ namespace Arcade {
         static readonly int[] previous = new int[JoystickSlots];
         static int active;
         static int nextScan;
+        static bool switchProUsbPresent;
         internal static uint ReadButtons(uint id) {
             const uint returnButtons = 0x80;
             var state = new Joystick { size = 52, flags = returnButtons };
@@ -136,13 +137,22 @@ namespace Arcade {
         internal static int Stick() {
             int first = 0, now = Environment.TickCount;
             bool scan=nextScan==0 || unchecked(now-nextScan)>=0;
-            if(scan) nextScan=unchecked(now+1000);
+            if(scan) {
+                nextScan=unchecked(now+1000);
+                switchProUsbPresent=SwitchProUsb.FindController()!=null;
+            }
             for (uint id=0; id<JoystickSlots; id++) {
                 if (!connected[id] && !scan) continue;
                 var s = new Joystick { size=52, flags=0xff };
                 if (joyGetPosEx(id, ref s)!=0) { connected[id]=false; previous[id]=0; continue; }
-                if (!connected[id]) connected[id]=joyGetDevCaps((UIntPtr)id,out ranges[id],(uint)Marshal.SizeOf(typeof(JoyCaps)))==0;
+                if (scan || !connected[id]) connected[id]=joyGetDevCaps((UIntPtr)id,out ranges[id],(uint)Marshal.SizeOf(typeof(JoyCaps)))==0;
                 var c=ranges[id];
+                // Nintendo full reports are already decoded by SwitchProUsb. WinMM
+                // interprets unrelated report bytes as axes and POV on this device.
+                if (!connected[id] || (switchProUsbPresent && c.mid==0x057e && c.pid==0x2009)) {
+                    previous[id]=0;
+                    continue;
+                }
                 double x=(s.x-(c.xmax+(double)c.xmin)/2)/Math.Max(1,(c.xmax-(double)c.xmin)/2);
                 double y=(s.y-(c.ymax+(double)c.ymin)/2)/Math.Max(1,(c.ymax-(double)c.ymin)/2);
                 int d=0;

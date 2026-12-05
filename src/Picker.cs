@@ -76,6 +76,8 @@ namespace Arcade {
         Library library=new Library();
         readonly Image[] covers=new Image[4];
         readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer { Interval=16 };
+        readonly SwitchProUsb switchPro = new SwitchProUsb();
+        readonly CancellationTokenSource stopUsb = new CancellationTokenSource();
         readonly Stopwatch clock=Stopwatch.StartNew();
         readonly ShutdownHotkey shutdownHotkey = new ShutdownHotkey();
         double last, flashUntil;
@@ -113,11 +115,16 @@ namespace Arcade {
                 try { using(var im=Image.FromFile(library.Exits[i].Image)) covers[i]=new Bitmap(im); }
                 catch(Exception) { covers[i]=null; }
             }
-            Shown+=(s,e)=>{ Cursor.Hide(); Native.SetThreadExecutionState(0x80000003); last=Now; timer.Start(); };
+            Shown+=async (s,e)=>{
+                Cursor.Hide(); Native.SetThreadExecutionState(0x80000003); last=Now; timer.Start();
+                try { await switchPro.Run(stopUsb.Token); }
+                catch (OperationCanceledException) when (stopUsb.IsCancellationRequested) { }
+                catch (Exception ex) { LogError(ex); }
+            };
             timer.Tick+=(s,e)=>Frame();
             KeyUp+=(s,e)=>{ if(Direction(e.KeyCode)==keyDirection) keyDirection=0; };
             Deactivate+=(s,e)=>keyDirection=0;
-            Disposed+=(s,e)=>sounds.Dispose();
+            Disposed+=(s,e)=>{ stopUsb.Cancel(); sounds.Dispose(); };
             FormClosed+=(s,e)=>{
                 CloseXbox(); timer.Dispose(); Cursor.Show(); Native.SetThreadExecutionState(0x80000000);
                 foreach(var im in covers) if(im!=null) im.Dispose();
@@ -269,6 +276,8 @@ namespace Arcade {
                 } else sounds.Play(MazeCue.Returned,now);
             } else {
                 int input=Native.Stick();
+                int proDirection=switchPro.Direction;
+                if (proDirection!=0) input=proDirection;
                 if (waitForNeutralStick) {
                     if (input==0) waitForNeutralStick=false;
                     input=0;
