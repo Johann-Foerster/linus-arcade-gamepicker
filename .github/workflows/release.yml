@@ -34,10 +34,21 @@ jobs:
 
       - name: Package cabinet files
         shell: pwsh
-        run: Compress-Archive -Path bin/cabinet/* -DestinationPath LinusArcade.zip
+        run: |
+          $files = Get-ChildItem bin/windows-x64 -File
+          foreach ($app in 'ArcadePicker', 'ArcadeSetup') {
+            $config = Get-Content "bin/windows-x64/$app.runtimeconfig.json" -Raw | ConvertFrom-Json
+            if ('Microsoft.WindowsDesktop.App' -notin $config.runtimeOptions.frameworks.name) {
+              throw "$app must use the installed Windows Desktop Runtime."
+            }
+          }
+          if ($files.Name -match '^(coreclr\.dll|hostfxr\.dll|System\.Private\.CoreLib\.dll)$') {
+            throw 'Unexpected bundled .NET runtime.'
+          }
+          Compress-Archive -Path bin/windows-x64/* -DestinationPath LinusArcade.zip
 
       - name: Publish release with the cabinet ZIP
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$env:RELEASE_TAG" LinusArcade.zip --verify-tag --title "Linus Arcade $env:RELEASE_TAG" --generate-notes
+        run: gh release create "$env:RELEASE_TAG" LinusArcade.zip --verify-tag --title "Linus Arcade $env:RELEASE_TAG" --notes "Requires the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0). Extract the ZIP into a clean folder."
