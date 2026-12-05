@@ -1,11 +1,11 @@
 using HIDMaestro;
-using System.Diagnostics;
+using System.Buffers.Binary;
 using System.IO;
 using System.IO.Pipes;
-using System.Security.AccessControl;
+
 using System.Security.Principal;
 using System.Threading;
-using System.Threading.Tasks;
+
 using System;
 using System.Runtime.InteropServices;
 
@@ -70,11 +70,17 @@ namespace Arcade {
             return positive ? short.MaxValue : short.MinValue;
         }
         internal static PadReport Compose(PadBinding[] bindings, ulong[] states) {
+            return FromActive(ActiveInputs(bindings, states));
+        }
+        internal static uint ActiveInputs(PadBinding[] bindings, ulong[] states) {
             uint active = 0;
             foreach (var binding in bindings) {
                 if ((states[binding.Device] & (1UL << binding.Input)) != 0)
                     active |= 1u << (int)binding.Target;
             }
+            return active;
+        }
+        internal static PadReport FromActive(uint active) {
             var report = new PadReport();
             for (int i = 0; i < masks.Length; i++)
                 if ((active & (1u << i)) != 0) report.Buttons |= masks[i];
@@ -104,93 +110,54 @@ namespace Arcade {
         static bool Held(uint active, PadTarget target) { return (active & (1u << (int)target)) != 0; }
     }
 
-    // Keep game launches at the cabinet user's privilege level. Only the device
-    // worker requests elevation. Closing the pipe releases its controller.
     sealed class XboxSession : IDisposable {
-        readonly NamedPipeServerStream pipe;
-        Process worker;
+        internal const string PipeName = "LinusArcade.Xbox.v1";
+        readonly PadBinding[] bindings;
+        readonly bool[] sources = new bool[Native.JoystickSlots];
+        readonly ulong[] inputs = new ulong[Native.JoystickSlots];
+        readonly byte[] frame = new byte[4];
+        readonly NamedPipeClientStream pipe;
+        uint last;
+        long nextHeartbeat;
 
         internal XboxSession(PadBinding[] bindings) {
             if (bindings == null || bindings.Length == 0 || bindings.Length > 48)
                 throw new InvalidOperationException("Assign Xbox controls in Arcade Setup.");
-            if (!DriverInstaller.Installed())
-                throw new InvalidOperationException("Install HIDMaestro in Arcade Setup first.");
-            byte[] mapping = new byte[bindings.Length * 3];
-            for (int i=0; i<bindings.Length; i++) {
-                var b = bindings[i];
+            this.bindings = bindings;
+            foreach (var b in bindings) {
                 if (b == null || !b.Valid) throw new InvalidOperationException("Invalid Xbox assignment in Arcade Setup.");
-                mapping[i*3] = (byte)b.Target;
-                mapping[i*3+1] = (byte)b.Device;
-                mapping[i*3+2] = (byte)b.Input;
+                if (!sources[b.Device] && !Native.ReadPad(b.Device, out inputs[b.Device]))
+                    throw new InvalidOperationException("Connect controller " + (b.Device+1) + " before launching.");
+                sources[b.Device] = true;
             }
-            string id = Guid.NewGuid().ToString("N");
-            var access = new PipeSecurity();
-            using (var user = WindowsIdentity.GetCurrent())
-                access.AddAccessRule(new PipeAccessRule(user.User, PipeAccessRights.FullControl, AccessControlType.Allow));
-            access.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid,null),
-                PipeAccessRights.ReadWrite, AccessControlType.Allow));
-            pipe = NamedPipeServerStreamAcl.Create("LinusArcade-"+id, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 0, 0, access);
+            pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous,
+                TokenImpersonationLevel.Identification);
             try {
-                worker = Process.Start(new ProcessStartInfo(Environment.ProcessPath) {
-                    UseShellExecute=true, Verb="runas", ArgumentList={ "--controller", id, Convert.ToBase64String(mapping) }
-                });
+                pipe.Connect(3000);
+                Send(PadReport.ActiveInputs(bindings, inputs));
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-                pipe.WaitForConnectionAsync(timeout.Token).GetAwaiter().GetResult();
                 using var reader = new StreamReader(pipe, leaveOpen:true);
                 var response = reader.ReadLineAsync(timeout.Token).AsTask().GetAwaiter().GetResult();
-                if (response != "READY") throw new InvalidOperationException(response ?? "HIDMaestro worker stopped during startup.");
-            } catch { Dispose(); throw; }
+                if (response != "READY") throw new IOException(response ?? "The Xbox controller service disconnected.");
+            } catch (TimeoutException ex) {
+                pipe.Dispose();
+                throw new InvalidOperationException("Xbox controller service unavailable or busy. Check Controllers in Arcade Setup.", ex);
+            } catch { pipe.Dispose(); throw; }
         }
 
         internal void Update() {
-            if (worker.HasExited) throw new InvalidOperationException("The HIDMaestro controller stopped. Relaunch the game.");
+            for (int i=0; i<sources.Length; i++)
+                if (sources[i]) sources[i]=Native.ReadPad(i, out inputs[i]);
+            uint active = PadReport.ActiveInputs(bindings, inputs);
+            if (active != last || Environment.TickCount64 >= nextHeartbeat) Send(active);
         }
-        public void Dispose() {
-            pipe.Dispose();
-            worker?.Dispose();
+        void Send(uint active) {
+            BinaryPrimitives.WriteUInt32LittleEndian(frame, active);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            pipe.WriteAsync(frame.AsMemory(), timeout.Token).AsTask().GetAwaiter().GetResult();
+            last = active;
+            nextHeartbeat = Environment.TickCount64 + 1000;
         }
-
-        internal static void RunWorker(string id, string encoded) {
-            if (!Guid.TryParseExact(id,"N",out _) || encoded.Length > 192) return;
-            using var channel = new NamedPipeClientStream(".", "LinusArcade-"+id, PipeDirection.InOut,
-                PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
-            channel.Connect(10000);
-            using var reply = new StreamWriter(channel, leaveOpen:true) { AutoFlush=true };
-            var mapping = Convert.FromBase64String(encoded);
-            try {
-                if (mapping.Length == 0 || mapping.Length % 3 != 0) throw new InvalidDataException("Invalid controller mapping.");
-                var bindings = new PadBinding[mapping.Length/3];
-                var sources = new bool[Native.JoystickSlots];
-                var inputs = new ulong[Native.JoystickSlots];
-                for (int i=0; i<bindings.Length; i++) {
-                    var b = new PadBinding { Target=(PadTarget)mapping[i*3], Device=mapping[i*3+1], Input=mapping[i*3+2] };
-                    if (!b.Valid) throw new InvalidDataException("Invalid controller mapping.");
-                    if (!Native.ReadPad(b.Device,out inputs[b.Device]))
-                        throw new InvalidOperationException("Connect controller " + (b.Device+1) + " before launching.");
-                    sources[b.Device] = true;
-                    bindings[i] = b;
-                }
-                using var ctx = new HMContext();
-                if (!ctx.IsDriverInstalled) throw new InvalidOperationException("Install HIDMaestro in Arcade Setup first.");
-                ctx.LoadDefaultProfiles();
-                var profile = ctx.GetProfile("xbox-360-wired") ?? throw new InvalidOperationException("Xbox profile missing.");
-                using var pad = ctx.CreateController(profile);
-                var stop = channel.ReadAsync(new byte[1]).AsTask();
-                PadReport? previous = null;
-                while (!stop.IsCompleted) {
-                    for (int i=0;i<sources.Length;i++)
-                        if (sources[i]) sources[i]=Native.ReadPad(i,out inputs[i]);
-                    var report = PadReport.Compose(bindings,inputs);
-                    if (!report.Equals(previous)) pad.SubmitState(report.ToState(profile));
-                    if (!previous.HasValue) reply.WriteLine("READY");
-                    previous = report;
-                    Thread.Sleep(12);
-                }
-            } catch (Exception ex) {
-                try { reply.WriteLine(ex.Message.ReplaceLineEndings(" ")); } catch (IOException) { }
-                throw;
-            }
-        }
+        public void Dispose() => pipe.Dispose();
     }
 }

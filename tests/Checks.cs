@@ -149,7 +149,40 @@ namespace Arcade {
             hotkey.Update(false, true, 18);
             Check(hotkey.Update(false, true, 21), "Shutdown did not trigger after a fresh hold");
         }
-        [STAThread] public static void Main() {
+        [DllImport("xinput1_4.dll")]
+        static extern uint XInputGetState(uint index, byte[] state);
+        static int XInputSlots() {
+            int slots=0;
+            var state=new byte[16];
+            for (uint index=0; index<4; index++)
+                if (XInputGetState(index,state)==0) slots |= 1 << (int)index;
+            return slots;
+        }
+        static void CheckControllerService(string gameTitle) {
+            using var user=System.Security.Principal.WindowsIdentity.GetCurrent();
+            Check(!new System.Security.Principal.WindowsPrincipal(user).IsInRole(
+                System.Security.Principal.WindowsBuiltInRole.Administrator),"Run this test without elevation.");
+            var game=Array.Find(Library.Read().Exits,e=>e.CombineControllers &&
+                String.Equals(e.Title,gameTitle,StringComparison.OrdinalIgnoreCase));
+            Check(game!=null,"No mapped game with this title.");
+            int before=XInputSlots();
+            for (int attempt=1; attempt<=2; attempt++) {
+                using (var session=new XboxSession(game.PadBindings)) {
+                    Check(System.Threading.SpinWait.SpinUntil(()=>{
+                        session.Update();
+                        return (XInputSlots() & ~before)!=0;
+                    },10000),"No new XInput controller appeared.");
+                    Console.WriteLine("Session "+attempt+": virtual Xbox controller connected for "+game.Title);
+                }
+                Check(System.Threading.SpinWait.SpinUntil(()=>XInputSlots()==before,10000),
+                    "The virtual controller did not disconnect.");
+            }
+        }
+        [STAThread] public static void Main(string[] args) {
+            if (args.Length==2 && args[0]=="--check-controller-service") {
+                CheckControllerService(args[1]);
+                return;
+            }
             var maze=new Maze();
             var seen=new HashSet<Point>(); var queue=new Queue<Point>(); queue.Enqueue(maze.Player.Cell);
             while(queue.Count>0) {

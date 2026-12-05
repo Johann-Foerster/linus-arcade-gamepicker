@@ -124,22 +124,28 @@ namespace Arcade {
         FlowLayoutPanel DriverPanel() {
             var panel=new FlowLayoutPanel { AutoSize=true, AutoSizeMode=AutoSizeMode.GrowAndShrink };
             var label=new Label { AutoSize=true, Anchor=AnchorStyles.Left };
-            var button=new Button { AutoSize=true, Text="Install HIDMaestro…" };
+            var button=new Button { AutoSize=true, Text="Set up Xbox controller…" };
             driverLabels.Add(label); driverButtons.Add(button);
             panel.Controls.Add(label); panel.Controls.Add(button);
-            button.Click += async delegate { await InstallDriver(); };
+            button.Click += async delegate { await GuideDriverSetup(fromButton:true); };
             return panel;
         }
-        async Task GuideDriverSetup() {
+        async Task GuideDriverSetup(bool fromButton=false) {
             if (installing) return;
             int index=Array.FindIndex(library.Exits,e=>e.CombineControllers);
-            if (index<0 || RefreshDriverStatus()) return;
+            if (index<0) {
+                if (fromButton) MessageBox.Show(this,
+                    "Xbox controller mapping is off for all games. To use it, open a game tab, enable “Combine arcade controllers as one Xbox controller”, then click “Save games”.",
+                    "Xbox controller setup",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                return;
+            }
+            if (RefreshDriverStatus()) return;
             tabs.SelectedIndex=index;
             string game=library.Exits[index].Title;
             if (String.IsNullOrWhiteSpace(game)) game=Library.Positions[index];
             string message=game+" uses Xbox controller mapping. "+driverLabels[0].Text+
-                "\n\nInstall HIDMaestro now? Windows will ask for administrator approval. "+
-                "You can also install it later on the Controllers tab.";
+                "\n\nThe service creates a virtual Xbox controller when you launch a mapped game. "+
+                "Set it up now? Windows asks for administrator approval once during setup.";
             if (MessageBox.Show(this,message,"Xbox controller setup",MessageBoxButtons.YesNo,
                 MessageBoxIcon.Information)==DialogResult.Yes) await InstallDriver();
         }
@@ -175,8 +181,8 @@ namespace Arcade {
         bool RefreshDriverStatus() {
             bool installed=false;
             try {
-                installed=DriverInstaller.Installed();
-                SetDriverMessage(installed ? "HIDMaestro driver installed." : "The HIDMaestro driver is missing.");
+                installed=DriverInstaller.Installed() && DriverInstaller.ServiceRunning();
+                SetDriverMessage(installed ? "Xbox controller service ready." : "The Xbox driver or controller service needs setup.");
             } catch (Exception ex) {
                 SetDriverMessage("Could not check the HIDMaestro driver. "+ex.Message);
             }
@@ -204,6 +210,7 @@ namespace Arcade {
             grid.Controls.Add(button,2,row);
         }
         async Task SaveGames() {
+            if (installing) return;
             for(int i=0;i<4;i++) {
                 var e=library.Exits[i]; string problem=null;
                 if(e.Target.Length>0 && (!File.Exists(e.Target) || !(String.Equals(Path.GetExtension(e.Target),".exe",StringComparison.OrdinalIgnoreCase) || String.Equals(Path.GetExtension(e.Target),".lnk",StringComparison.OrdinalIgnoreCase)))) problem="Select an existing EXE or LNK file.";
@@ -214,7 +221,38 @@ namespace Arcade {
             }
             try { library.Save(); status.Text="Saved. Changes apply at picker startup."; }
             catch(Exception ex) { MessageBox.Show(this,ex.Message,"Could not save games"); return; }
-            await GuideDriverSetup();
+            if (Array.Exists(library.Exits,e=>e.CombineControllers)) await GuideDriverSetup();
+            else await OfferServiceRemoval();
+        }
+        async Task OfferServiceRemoval() {
+            try {
+                string product=DriverInstaller.InstalledServiceProduct();
+                if (product==null) return;
+                string message="Xbox mapping is off for all games in this Windows account. "+
+                    "Remove the Linus Arcade Controller Service from this PC? This affects all Windows users "+
+                    "and disconnects any active virtual controller. You can set it up again later.";
+                if (MessageBox.Show(this,message,"Remove Xbox controller service?",MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+                installing=true;
+                Enabled=false;
+                status.Text="Removing Xbox controller service…";
+                int code=await DriverInstaller.RemoveServiceAsync(product,Handle);
+                if (IsDisposed) return;
+                if (code==3010 || code==1641) status.Text="Saved. Restart Windows to finish removing the controller service.";
+                else if (DriverInstaller.InstalledServiceProduct()==null) status.Text="Saved. Xbox controller service removed.";
+                else if (code==1602) status.Text="Saved. Service removal cancelled.";
+                else throw new InvalidOperationException("Controller service is still installed. Windows Installer exit code: "+code);
+            } catch (Win32Exception ex) when (ex.NativeErrorCode==1223) {
+                if (!IsDisposed) status.Text="Saved. Service removal cancelled.";
+            } catch (Exception ex) {
+                if (!IsDisposed) {
+                    status.Text="Games saved.";
+                    MessageBox.Show(this,ex.Message,"Xbox controller service");
+                }
+            } finally {
+                if (installing && !IsDisposed) { Enabled=true; RefreshDriverStatus(); }
+                installing=false;
+            }
         }
     }
 }

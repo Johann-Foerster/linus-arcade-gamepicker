@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <StartupObject>Arcade.ControllerService</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="$(MSBuildThisFileDirectory)..\..\src\*.cs" />
+    <Compile Include="../../src/Core.cs;../../src/XboxSession.cs" />
+  </ItemGroup>
+</Project>

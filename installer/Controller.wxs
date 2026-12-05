@@ -1,0 +1,29 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Linus Arcade Controller Service" Manufacturer="Linus Arcade"
+           Version="1.0.0" UpgradeCode="F463D43A-9458-4250-BDB6-1A9A42B64991" Scope="perMachine">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer controller service is installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Linus Arcade Controller Service" />
+    </StandardDirectory>
+    <Feature Id="Controller" Title="Xbox controller service">
+      <ComponentGroupRef Id="ServiceFiles" />
+    </Feature>
+    <ComponentGroup Id="ServiceFiles" Directory="INSTALLFOLDER">
+      <Component Guid="221C8309-5F87-4967-B93D-88B65B2FCDBB">
+        <File Source="ArcadeController.exe" KeyPath="yes" />
+        <ServiceInstall Name="LinusArcadeController" DisplayName="Linus Arcade Controller"
+                        Description="Supplies the virtual Xbox controller for Linus Arcade games."
+                        Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" />
+        <ServiceControl Name="LinusArcadeController" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <Component><File Source="ArcadeController.dll" /></Component>
+      <Component><File Source="ArcadeController.deps.json" /></Component>
+      <Component><File Source="ArcadeController.runtimeconfig.json" /></Component>
+      <Component><File Source="HIDMaestro.Core.dll" /></Component>
+      <Component><File Source="HIDMaestro-LICENSE.txt" /></Component>
+      <Component><File Source="HIDMaestro-THIRD-PARTY-NOTICES.txt" /></Component>
+      <Component><File Source="LICENSE" /></Component>
+    </ComponentGroup>
+  </Package>
+</Wix>
