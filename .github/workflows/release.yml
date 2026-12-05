@@ -45,6 +45,9 @@ jobs:
           if ($files.Name -match '^(coreclr\.dll|hostfxr\.dll|System\.Private\.CoreLib\.dll)$') {
             throw 'Unexpected bundled .NET runtime.'
           }
+          if ($files.Name -contains 'Microsoft.Windows.SDK.NET.dll' -or $files.Name -contains 'WinRT.Runtime.dll') {
+            throw 'Unexpected Windows SDK projection assemblies.'
+          }
           Compress-Archive -Path bin/windows-x64/* -DestinationPath LinusArcade.zip
 
       - name: Publish release with the cabinet ZIP
