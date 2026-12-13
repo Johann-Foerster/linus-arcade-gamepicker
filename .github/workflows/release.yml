@@ -24,34 +24,16 @@ jobs:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
 
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-
       - name: Build and test the Windows applications
         shell: cmd
         run: call tests\check.cmd
 
       - name: Package cabinet files
         shell: pwsh
-        run: |
-          $files = Get-ChildItem bin/windows-x64 -File
-          foreach ($app in 'ArcadePicker', 'ArcadeSetup') {
-            $config = Get-Content "bin/windows-x64/$app.runtimeconfig.json" -Raw | ConvertFrom-Json
-            if ('Microsoft.WindowsDesktop.App' -notin $config.runtimeOptions.frameworks.name) {
-              throw "$app must use the installed Windows Desktop Runtime."
-            }
-          }
-          if ($files.Name -match '^(coreclr\.dll|hostfxr\.dll|System\.Private\.CoreLib\.dll)$') {
-            throw 'Unexpected bundled .NET runtime.'
-          }
-          if ($files.Name -contains 'Microsoft.Windows.SDK.NET.dll' -or $files.Name -contains 'WinRT.Runtime.dll') {
-            throw 'Unexpected Windows SDK projection assemblies.'
-          }
-          Compress-Archive -Path bin/windows-x64/* -DestinationPath LinusArcade.zip
+        run: Compress-Archive -LiteralPath bin/windows-x64/ArcadePicker.exe, bin/windows-x64/ArcadeSetup.exe, README.md, LICENSE -DestinationPath LinusArcade.zip
 
       - name: Publish release with the cabinet ZIP
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$env:RELEASE_TAG" LinusArcade.zip --verify-tag --title "Linus Arcade $env:RELEASE_TAG" --notes "Requires the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/download/dotnet/10.0). Extract the ZIP into a clean folder."
+        run: gh release create "$env:RELEASE_TAG" LinusArcade.zip --verify-tag --title "Linus Arcade $env:RELEASE_TAG" --generate-notes

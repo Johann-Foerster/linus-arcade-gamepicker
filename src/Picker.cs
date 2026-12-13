@@ -85,7 +85,6 @@ namespace Arcade {
         int keyDirection;
         bool startingGame, waitForNeutralStick, showLoadingBanner;
         Process game;
-        XboxSession xbox;
         GameExit gameExit;
         double gameFocusUntil, nextGameFocusCheck;
         double windowLaunchUntil, nextWindowCheck;
@@ -98,7 +97,7 @@ namespace Arcade {
         static readonly Color[] GhostColors={GateAccents[0],GateAccents[1],GateAccents[2],Color.FromArgb(244,109,159),Color.FromArgb(110,174,255)};
         const int CellWidth=54, CellHeight=72, LeftEdge=(1920-Maze.Width*CellWidth)/2;
 
-        [STAThread] static void Main(string[] args) {
+        [STAThread] static void Main() {
             bool owner;
             using(var mutex=new Mutex(true,"Local\\LinusArcadePicker",out owner)) {
                 if(!owner) return;
@@ -118,7 +117,7 @@ namespace Arcade {
             Shown+=async (s,e)=>{
                 Cursor.Hide(); Native.SetThreadExecutionState(0x80000003); last=Now; timer.Start();
                 try { await switchPro.Run(stopUsb.Token); }
-                catch (OperationCanceledException) when (stopUsb.IsCancellationRequested) { }
+                catch (OperationCanceledException ex) { if (!stopUsb.IsCancellationRequested) LogError(ex); }
                 catch (Exception ex) { LogError(ex); }
             };
             timer.Tick+=(s,e)=>Frame();
@@ -126,7 +125,7 @@ namespace Arcade {
             Deactivate+=(s,e)=>keyDirection=0;
             Disposed+=(s,e)=>{ stopUsb.Cancel(); sounds.Dispose(); };
             FormClosed+=(s,e)=>{
-                CloseXbox(); timer.Dispose(); Cursor.Show(); Native.SetThreadExecutionState(0x80000000);
+                timer.Dispose(); Cursor.Show(); Native.SetThreadExecutionState(0x80000000);
                 foreach(var im in covers) if(im!=null) im.Dispose();
                 if(game!=null) game.Dispose();
                 if(exiting && Native.GetShellWindow()==IntPtr.Zero)
@@ -212,18 +211,11 @@ namespace Arcade {
             }
         }
 
-        void CloseXbox() {
-            if (xbox == null) return;
-            try { xbox.Dispose(); } catch (Exception ex) { LogError(ex); }
-            xbox = null;
-        }
-
         void LaunchGame(int gate) {
             launchingGate = gate;
             showLoadingBanner = true;
             Refresh();
             TopMost = false;
-            if (library.Exits[gate].CombineControllers) xbox = new XboxSession(library.Exits[gate].PadBindings);
             game = Library.Start(library.Exits[gate], out windowProcess);
             gameExit = new GameExit();
             nextGameFocusCheck = nextWindowCheck = Now;
@@ -240,9 +232,6 @@ namespace Arcade {
                 return;
             }
             if(game!=null) {
-                if (xbox != null) {
-                    try { xbox.Update(); } catch (Exception ex) { CloseXbox(); LogError(ex); }
-                }
                 if (windowLaunchUntil != 0) {
                     try { FindGameWindow(now); }
                     catch (Win32Exception ex) { LogError(ex); }
@@ -264,7 +253,6 @@ namespace Arcade {
                     return;
                 }
                 showLoadingBanner=false;
-                CloseXbox();
                 game.Dispose(); game=null; gameExit=null; maze.Respawn(); TopMost=true; Activate(); Native.SetForegroundWindow(Handle);
                 maze.RestorePellets(now);
                 if (windowTimedOut) {
@@ -287,7 +275,7 @@ namespace Arcade {
                     startingGame=true; waitForNeutralStick=true; maze.Respawn(); keyDirection=0;
                     try {
                         LaunchGame(gate);
-                    } catch(Exception ex) { CloseXbox(); showLoadingBanner=false; TopMost=true; failedGate=gate; flashUntil=Now+1.5; LogError(ex); }
+                    } catch(Exception ex) { showLoadingBanner=false; TopMost=true; failedGate=gate; flashUntil=Now+1.5; LogError(ex); }
                     finally { startingGame=false; }
                     sounds.Play(game!=null?MazeCue.Launch:MazeCue.LaunchFailed,Now);
                 } else sounds.Play(maze.LastCue,now);
